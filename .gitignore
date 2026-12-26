@@ -1,0 +1,23 @@
+
+# Виртуальное окружение Python
+.venv/
+venv/
+
+# Кэш Python
+__pycache__/
+*.py[cod]
+
+# Локальная база данных
+data/*.db
+data/*.sqlite3
+
+# Настройки IDE
+.vscode/
+
+# Секреты и локальные настройки
+.env
+.env.*
+
+# Системные файлы Windows
+Thumbs.db
+Desktop.ini
