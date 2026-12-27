@@ -31,7 +31,7 @@ class ReminderApp:
         main_frame = ttk.Frame(self.root, padding=12)
         main_frame.pack(fill="both", expand=True)
 
-        # Строка состояния создаётся первой и закрепляется внизу
+        # Строка статистики закреплена внизу
         self.status_bar = ttk.Label(
             main_frame,
             text="Загрузка статистики...",
@@ -194,7 +194,52 @@ class ReminderApp:
             command=self.refresh_reminders
         ).pack(side="left", padx=8)
 
+        # Панель кнопок управления.
+        # Размещаем её ДО таблицы, чтобы таблица не сжимала кнопки.
+        buttons_frame = ttk.Frame(main_frame)
+        buttons_frame.pack(
+            side="bottom",
+            fill="x",
+            pady=(8, 4)
+        )
+
+        ttk.Button(
+            buttons_frame,
+            text="Готово",
+            width=12,
+            command=self.mark_as_done
+        ).grid(row=0, column=0, padx=4, pady=3)
+
+        ttk.Button(
+            buttons_frame,
+            text="Отменить",
+            width=12,
+            command=self.cancel_reminder
+        ).grid(row=0, column=1, padx=4, pady=3)
+
+        ttk.Button(
+            buttons_frame,
+            text="Удалить",
+            width=12,
+            command=self.delete_reminder
+        ).grid(row=0, column=2, padx=4, pady=3)
+
+        ttk.Button(
+            buttons_frame,
+            text="Напомнить через 30 минут",
+            width=28,
+            command=self.create_quick_reminder
+        ).grid(row=0, column=3, padx=4, pady=3)
+
+        ttk.Button(
+            buttons_frame,
+            text="Тест уведомления",
+            width=20,
+            command=self.test_notification
+        ).grid(row=0, column=4, padx=4, pady=3)
+
         # Таблица напоминаний
+        # Создаётся после панели кнопок и занимает оставшееся место.
         table_frame = ttk.Frame(main_frame)
         table_frame.pack(fill="both", expand=True)
 
@@ -239,40 +284,6 @@ class ReminderApp:
             "<Double-1>",
             self.on_double_click
         )
-
-        # Кнопки управления
-        buttons_frame = ttk.Frame(main_frame)
-        buttons_frame.pack(fill="x", pady=12)
-
-        ttk.Button(
-            buttons_frame,
-            text="Готово",
-            command=self.mark_as_done
-        ).pack(side="left", padx=3)
-
-        ttk.Button(
-            buttons_frame,
-            text="Отменить",
-            command=self.cancel_reminder
-        ).pack(side="left", padx=3)
-
-        ttk.Button(
-            buttons_frame,
-            text="Удалить",
-            command=self.delete_reminder
-        ).pack(side="left", padx=3)
-
-        ttk.Button(
-            buttons_frame,
-            text="Напомнить через 30 минут",
-            command=self.create_quick_reminder
-        ).pack(side="left", padx=3)
-
-        ttk.Button(
-            buttons_frame,
-            text="Тест уведомления",
-            command=self.test_notification
-        ).pack(side="right", padx=3)
 
     def update_status_bar(self):
         """Обновление информации о количестве записей."""
