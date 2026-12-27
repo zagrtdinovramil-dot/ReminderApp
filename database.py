@@ -1,7 +1,7 @@
-
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
+import calendar
 
 
 class ReminderDatabase:
@@ -18,6 +18,13 @@ class ReminderDatabase:
         "Готово",
         "Отменено",
         "Просрочено",
+    }
+
+    REPEAT_TYPES = {
+        "none",
+        "daily",
+        "weekly",
+        "monthly",
     }
 
     DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -47,7 +54,7 @@ class ReminderDatabase:
         self.initdatabase()
 
     def initdatabase(self):
-        """Создание таблицы при первом запуске."""
+        """Создание таблицы и безопасная миграция старой базы."""
 
         with self.connection:
             self.connection.execute("""
@@ -63,9 +70,33 @@ class ReminderDatabase:
                 )
             """)
 
+            columns = {
+                row["name"]
+                for row in self.connection.execute(
+                    "PRAGMA table_info(reminders)"
+                ).fetchall()
+            }
+
+            if "repeat_type" not in columns:
+                self.connection.execute("""
+                    ALTER TABLE reminders
+                    ADD COLUMN repeat_type TEXT NOT NULL DEFAULT 'none'
+                """)
+
+            if "series_id" not in columns:
+                self.connection.execute("""
+                    ALTER TABLE reminders
+                    ADD COLUMN series_id INTEGER
+                """)
+
             self.connection.execute("""
                 CREATE INDEX IF NOT EXISTS idx_reminders_due_status
                 ON reminders (status, due_at)
+            """)
+
+            self.connection.execute("""
+                CREATE INDEX IF NOT EXISTS idx_reminders_series
+                ON reminders (series_id)
             """)
 
     @staticmethod
@@ -92,21 +123,122 @@ class ReminderDatabase:
                 "Дата должна иметь формат ГГГГ-ММ-ДД ЧЧ:ММ:СС"
             ) from error
 
-    def add_reminder(self, title, description, due_at):
-        """Добавление нового напоминания."""
+    @classmethod
+    def _validate_repeat_type(cls, repeat_type):
+        """Проверка типа повторения."""
+
+        if repeat_type not in cls.REPEAT_TYPES:
+            raise ValueError(
+                "Неизвестный тип повторения. "
+                "Допустимые значения: none, daily, weekly, monthly."
+            )
+
+        return repeat_type
+
+    @classmethod
+    def _next_month(cls, value):
+        """Перенос даты на следующий месяц с учётом его длины."""
+
+        if value.month == 12:
+            year = value.year + 1
+            month = 1
+        else:
+            year = value.year
+            month = value.month + 1
+
+        last_day = calendar.monthrange(year, month)[1]
+        day = min(value.day, last_day)
+
+        return value.replace(
+            year=year,
+            month=month,
+            day=day
+        )
+    
+    @classmethod
+    def _calculate_next_due(
+        cls,
+        due_at,
+        repeat_type,
+        now,
+        anchor_day=None
+    ):        
+        """Расчёт ближайшей будущей даты повторения."""
+
+        due = datetime.strptime(due_at, cls.DATE_FORMAT)
+
+        if repeat_type == "daily":
+            steps = (now - due) // timedelta(days=1) + 1
+            return due + timedelta(days=steps)
+
+        if repeat_type == "weekly":
+            steps = (now - due) // timedelta(days=7) + 1
+            return due + timedelta(days=steps * 7)
+
+        if repeat_type == "monthly":
+            if anchor_day is None:
+                anchor_day = due.day
+
+            year = now.year
+            month = now.month
+
+            last_day = calendar.monthrange(year, month)[1]
+            day = min(anchor_day, last_day)
+
+            next_due = due.replace(
+                year=year,
+                month=month,
+                day=day
+            )
+
+            if next_due <= now:
+                if month == 12:
+                    year += 1
+                    month = 1
+                else:
+                    month += 1
+
+                last_day = calendar.monthrange(year, month)[1]
+                day = min(anchor_day, last_day)
+
+                next_due = due.replace(
+                    year=year,
+                    month=month,
+                    day=day
+                )
+
+            return next_due
+
+        return None
+    
+    def add_reminder(
+        self,
+        title,
+        description,
+        due_at,
+        repeat_type="none"
+    ):
+        """Добавление нового одноразового или повторяющегося напоминания."""
 
         title = str(title).strip()
         description = str(description or "").strip()
         due_at = self._validate_datetime(due_at)
+        repeat_type = self._validate_repeat_type(repeat_type)
 
         if not title:
-            raise ValueError("Название напоминания не может быть пустым.")
+            raise ValueError(
+                "Название напоминания не может быть пустым."
+            )
 
         if len(title) > 200:
-            raise ValueError("Название не должно превышать 200 символов.")
+            raise ValueError(
+                "Название не должно превышать 200 символов."
+            )
 
         if len(description) > 5000:
-            raise ValueError("Описание не должно превышать 5000 символов.")
+            raise ValueError(
+                "Описание не должно превышать 5000 символов."
+            )
 
         created_at = self._current_time().strftime(self.DATE_FORMAT)
 
@@ -117,10 +249,85 @@ class ReminderDatabase:
                     description,
                     due_at,
                     status,
-                    created_at
+                    created_at,
+                    repeat_type
                 )
-                VALUES (?, ?, ?, 'Ожидает', ?)
-            """, (title, description, due_at, created_at))
+                VALUES (?, ?, ?, 'Ожидает', ?, ?)
+            """, (
+                title,
+                description,
+                due_at,
+                created_at,
+                repeat_type
+            ))
+
+            reminder_id = cursor.lastrowid
+
+            if repeat_type != "none":
+                self.connection.execute("""
+                    UPDATE reminders
+                    SET series_id = ?
+                    WHERE id = ?
+                """, (reminder_id, reminder_id))
+
+        return reminder_id
+
+    def create_quick_reminder(
+        self,
+        reminder_id,
+        minutes=30,
+        now=None
+    ):
+        """Создание копии выбранного напоминания через заданное время."""
+
+        if (
+            isinstance(minutes, bool)
+            or not isinstance(minutes, int)
+            or minutes <= 0
+        ):
+            raise ValueError(
+                "Интервал должен быть положительным целым числом минут."
+            )
+
+        if now is None:
+            now = self._current_time()
+
+        now = datetime.strptime(
+            self._validate_datetime(now),
+            self.DATE_FORMAT
+        )
+
+        with self.connection:
+            source = self.connection.execute("""
+                SELECT title, description
+                FROM reminders
+                WHERE id = ?
+            """, (reminder_id,)).fetchone()
+
+            if source is None:
+                return None
+
+            due_at = (now + timedelta(minutes=minutes)).strftime(
+                self.DATE_FORMAT
+            )
+            created_at = now.strftime(self.DATE_FORMAT)
+
+            cursor = self.connection.execute("""
+                INSERT INTO reminders (
+                    title,
+                    description,
+                    due_at,
+                    status,
+                    created_at,
+                    repeat_type
+                )
+                VALUES (?, ?, ?, 'Ожидает', ?, 'none')
+            """, (
+                source["title"],
+                source["description"],
+                due_at,
+                created_at
+            ))
 
         return cursor.lastrowid
 
@@ -129,7 +336,9 @@ class ReminderDatabase:
 
         if status is not None:
             if status not in self.STATUSES:
-                raise ValueError("Неизвестный статус напоминания.")
+                raise ValueError(
+                    "Неизвестный статус напоминания."
+                )
 
             cursor = self.connection.execute("""
                 SELECT * FROM reminders
@@ -162,6 +371,111 @@ class ReminderDatabase:
 
         return [dict(row) for row in cursor.fetchall()]
 
+    def mark_notified_and_schedule_next(self, reminder_id, now=None):
+        """
+        Атомарная обработка напоминания после показа уведомления.
+
+        Помечает текущую запись как обработанную и при необходимости
+        создаёт следующий экземпляр повторения.
+        """
+
+        if now is None:
+            now = self._current_time()
+
+        now = datetime.strptime(
+            self._validate_datetime(now),
+            self.DATE_FORMAT
+        )
+
+        now_text = now.strftime(self.DATE_FORMAT)
+
+        with self.connection:
+            reminder = self.connection.execute("""
+                SELECT *
+                FROM reminders
+                WHERE id = ?
+                  AND status = 'Ожидает'
+                  AND notified = 0
+                  AND due_at <= ?
+            """, (reminder_id, now_text)).fetchone()
+
+            if reminder is None:
+                return False
+
+            cursor = self.connection.execute("""
+                UPDATE reminders
+                SET notified = 1
+                WHERE id = ?
+                  AND status = 'Ожидает'
+                  AND notified = 0
+            """, (reminder_id,))
+
+            if cursor.rowcount != 1:
+                return False
+
+            repeat_type = reminder["repeat_type"] or "none"
+
+            if repeat_type == "none":
+                return True
+
+            repeat_type = self._validate_repeat_type(repeat_type)
+
+            series_id = reminder["series_id"]
+
+            if series_id is None:
+                series_id = reminder["id"]
+
+            original_reminder = self.connection.execute("""
+                SELECT due_at
+                FROM reminders
+                WHERE id = ?
+            """, (series_id,)).fetchone()
+
+            if original_reminder is None:
+                raise ValueError(
+                    "Не найдена исходная запись серии повторений."
+                )
+
+            anchor_day = datetime.strptime(
+                original_reminder["due_at"],
+                self.DATE_FORMAT
+            ).day
+
+            next_due = self._calculate_next_due(
+                reminder["due_at"],
+                repeat_type,
+                now,
+                anchor_day
+            )
+
+            if next_due is None:
+                return True
+
+        
+
+            self.connection.execute("""
+                INSERT INTO reminders (
+                    title,
+                    description,
+                    due_at,
+                    status,
+                    created_at,
+                    notified,
+                    repeat_type,
+                    series_id
+                )
+                VALUES (?, ?, ?, 'Ожидает', ?, 0, ?, ?)
+            """, (
+                reminder["title"],
+                reminder["description"],
+                next_due.strftime(self.DATE_FORMAT),
+                now_text,
+                repeat_type,
+                series_id
+            ))
+
+        return True
+
     @staticmethod
     def sort_by_due_time(reminders):
         """Сортировка списка напоминаний по времени срабатывания."""
@@ -178,7 +492,9 @@ class ReminderDatabase:
         """Изменение статуса напоминания."""
 
         if status not in self.STATUSES:
-            raise ValueError("Неизвестный статус напоминания.")
+            raise ValueError(
+                "Неизвестный статус напоминания."
+            )
 
         with self.connection:
             cursor = self.connection.execute("""
@@ -221,6 +537,7 @@ class ReminderDatabase:
             now = self._current_time()
 
         now = self._validate_datetime(now)
+
         overdue_time = (
             datetime.strptime(now, self.DATE_FORMAT)
             - timedelta(minutes=1)
@@ -256,7 +573,10 @@ class ReminderDatabase:
             GROUP BY status
         """)
 
-        counts = {status: 0 for status in self.STATUSES}
+        counts = {
+            status: 0
+            for status in self.STATUSES
+        }
 
         for row in cursor.fetchall():
             counts[row["status"]] = row["count"]

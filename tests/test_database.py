@@ -120,6 +120,130 @@ class TestReminderDatabase(unittest.TestCase):
         self.assertEqual(counts["Ожидает"], 2)
         self.assertEqual(counts["Готово"], 0)
 
+    def test_create_quick_reminder(self):
+        source_id = self.db.add_reminder(
+            "Позвонить клиенту",
+            "Обсудить заказ",
+            datetime(2027, 1, 10, 12, 0, 0)
+        )
 
+        now = datetime(2027, 1, 10, 10, 0, 0)
+
+        new_id = self.db.create_quick_reminder(
+            source_id,
+            minutes=30,
+            now=now
+        )
+
+        reminder = self.db.get_reminder_by_id(new_id)
+        source = self.db.get_reminder_by_id(source_id)
+
+        self.assertEqual(
+            reminder["due_at"],
+            "2027-01-10 10:30:00"
+        )
+        self.assertEqual(reminder["title"], source["title"])
+        self.assertEqual(reminder["description"], source["description"])
+        self.assertEqual(reminder["repeat_type"], "none")
+
+    def test_daily_repeat(self):
+        reminder_id = self.db.add_reminder(
+            "Ежедневная задача",
+            "",
+            datetime(2027, 1, 10, 12, 0, 0),
+            repeat_type="daily"
+        )
+
+        now = datetime(2027, 1, 10, 12, 0, 0)
+
+        self.assertTrue(
+            self.db.mark_notified_and_schedule_next(
+                reminder_id,
+                now
+            )
+        )
+
+        reminders = self.db.get_all_reminders()
+
+        self.assertEqual(len(reminders), 2)
+        self.assertEqual(
+            reminders[0]["status"],
+            "Ожидает"
+        )
+
+        next_reminder = self.db.get_reminder_by_id(
+            max(item["id"] for item in reminders)
+        )
+
+        self.assertEqual(
+            next_reminder["due_at"],
+            "2027-01-11 12:00:00"
+        )
+
+    def test_repeat_does_not_create_duplicates(self):
+        reminder_id = self.db.add_reminder(
+            "Повтор",
+            "",
+            datetime(2027, 1, 10, 12, 0, 0),
+            repeat_type="daily"
+        )
+
+        now = datetime(2027, 1, 10, 12, 0, 0)
+
+        self.assertTrue(
+            self.db.mark_notified_and_schedule_next(
+                reminder_id,
+                now
+            )
+        )
+
+        self.assertFalse(
+            self.db.mark_notified_and_schedule_next(
+                reminder_id,
+                now
+            )
+        )
+
+        self.assertEqual(
+            len(self.db.get_all_reminders()),
+            2
+        )
+
+    def test_monthly_repeat_preserves_original_day(self):
+        reminder_id = self.db.add_reminder(
+            "Ежемесячная задача",
+            "",
+            datetime(2027, 1, 31, 12, 0, 0),
+            repeat_type="monthly"
+        )
+
+        # Первое срабатывание: 31 января.
+        self.assertTrue(
+            self.db.mark_notified_and_schedule_next(
+                reminder_id,
+                datetime(2027, 1, 31, 12, 0, 0)
+            )
+        )
+
+        reminders = self.db.get_all_reminders()
+        next_id = max(item["id"] for item in reminders)
+
+        # Второе срабатывание: 28 февраля.
+        self.assertTrue(
+            self.db.mark_notified_and_schedule_next(
+                next_id,
+                datetime(2027, 2, 28, 12, 0, 0)
+            )
+        )
+
+        reminders = self.db.get_all_reminders()
+        latest_id = max(item["id"] for item in reminders)
+        next_reminder = self.db.get_reminder_by_id(latest_id)
+
+        # В марте должно вернуться 31-е число.
+        self.assertEqual(
+            next_reminder["due_at"],
+            "2027-03-31 12:00:00"
+        )
 if __name__ == "__main__":
     unittest.main()

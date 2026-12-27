@@ -72,7 +72,9 @@ class NotificationManager:
                 )
 
                 if shown:
-                    self.database.mark_notified(reminder["id"])
+                    self.database.mark_notified_and_schedule_next(
+                        reminder["id"]
+                    )
 
             # Только после обработки уведомлений обновляем просрочку.
             self.database.mark_overdue()

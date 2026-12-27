@@ -21,3 +21,9 @@ data/*.sqlite3
 # Системные файлы Windows
 Thumbs.db
 Desktop.ini
+
+# Локальные вспомогательные и резервные файлы
+check_toast.py
+check_notifications.py
+database_before_recurrence.py
+prompt.txt

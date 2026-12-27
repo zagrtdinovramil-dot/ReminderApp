@@ -31,6 +31,20 @@ class ReminderApp:
         main_frame = ttk.Frame(self.root, padding=12)
         main_frame.pack(fill="both", expand=True)
 
+        # Строка состояния создаётся первой и закрепляется внизу
+        self.status_bar = ttk.Label(
+            main_frame,
+            text="Загрузка статистики...",
+            relief="sunken",
+            anchor="w",
+            padding=(5, 7)
+        )
+        self.status_bar.pack(
+            side="bottom",
+            fill="x",
+            pady=(8, 0)
+        )
+
         # Заголовок
         ttk.Label(
             main_frame,
@@ -92,10 +106,34 @@ class ReminderApp:
             0, default_time.strftime("%H:%M")
         )
 
+        # Выбор повторения
+        ttk.Label(
+            form,
+            text="Повторение:"
+        ).grid(
+            row=3, column=0, sticky="w", padx=5, pady=5
+        )
+
+        self.repeat_type_combo = ttk.Combobox(
+            form,
+            state="readonly",
+            width=18,
+            values=[
+                "Без повторения",
+                "Ежедневно",
+                "Еженедельно",
+                "Ежемесячно"
+            ]
+        )
+        self.repeat_type_combo.set("Без повторения")
+        self.repeat_type_combo.grid(
+            row=3, column=1, sticky="w", padx=5, pady=5
+        )
+
         # Быстрые интервалы
         quick_frame = ttk.Frame(form)
         quick_frame.grid(
-            row=3, column=1, columnspan=3,
+            row=4, column=1, columnspan=3,
             sticky="w", padx=5, pady=5
         )
 
@@ -116,7 +154,7 @@ class ReminderApp:
             text="Добавить напоминание",
             command=self.add_reminder
         ).grid(
-            row=4, column=1, sticky="w",
+            row=5, column=1, sticky="w",
             padx=5, pady=(8, 3)
         )
 
@@ -164,7 +202,8 @@ class ReminderApp:
             "id",
             "title",
             "due_at",
-            "status"
+            "status",
+            "repeat_type"
         )
 
         self.tree = ttk.Treeview(
@@ -178,11 +217,13 @@ class ReminderApp:
         self.tree.heading("title", text="Название")
         self.tree.heading("due_at", text="Дата и время")
         self.tree.heading("status", text="Статус")
+        self.tree.heading("repeat_type", text="Повторение")
 
         self.tree.column("id", width=55, anchor="center")
-        self.tree.column("title", width=450)
-        self.tree.column("due_at", width=180, anchor="center")
-        self.tree.column("status", width=130, anchor="center")
+        self.tree.column("title", width=370)
+        self.tree.column("due_at", width=170, anchor="center")
+        self.tree.column("status", width=120, anchor="center")
+        self.tree.column("repeat_type", width=130, anchor="center")
 
         scrollbar = ttk.Scrollbar(
             table_frame,
@@ -223,36 +264,32 @@ class ReminderApp:
 
         ttk.Button(
             buttons_frame,
+            text="Напомнить через 30 минут",
+            command=self.create_quick_reminder
+        ).pack(side="left", padx=3)
+
+        ttk.Button(
+            buttons_frame,
             text="Тест уведомления",
             command=self.test_notification
         ).pack(side="right", padx=3)
-
-        # Строка состояния
-        self.status_bar = ttk.Label(
-            main_frame,
-            text="Готово",
-            relief="sunken",
-            anchor="w",
-            padding=5
-        )
-        self.status_bar.pack(fill="x")
 
     def update_status_bar(self):
         """Обновление информации о количестве записей."""
 
         counts = self.database.get_reminders_count()
-
         total = sum(counts.values())
 
-        self.status_bar.config(
-            text=(
-                f"Всего: {total} | "
-                f"Ожидает: {counts['Ожидает']} | "
-                f"Готово: {counts['Готово']} | "
-                f"Просрочено: {counts['Просрочено']} | "
-                f"Отменено: {counts['Отменено']}"
-            )
+        status_text = (
+            f"Всего: {total} | "
+            f"Ожидает: {counts['Ожидает']} | "
+            f"Готово: {counts['Готово']} | "
+            f"Просрочено: {counts['Просрочено']} | "
+            f"Отменено: {counts['Отменено']}"
         )
+
+        self.status_bar.config(text=status_text)
+        self.status_bar.update_idletasks()
 
     def test_notification(self):
         """Проверка системы уведомлений."""
@@ -293,6 +330,24 @@ class ReminderApp:
             )
             return
 
+        repeat_types = {
+            "Без повторения": "none",
+            "Ежедневно": "daily",
+            "Еженедельно": "weekly",
+            "Ежемесячно": "monthly"
+        }
+
+        repeat_type = repeat_types.get(
+            self.repeat_type_combo.get()
+        )
+
+        if repeat_type is None:
+            messagebox.showwarning(
+                "Проверка данных",
+                "Выберите тип повторения."
+            )
+            return
+
         try:
             due_at = datetime.strptime(
                 f"{self.date_entry.get().strip()} "
@@ -310,11 +365,13 @@ class ReminderApp:
             reminder_id = self.database.add_reminder(
                 title,
                 description,
-                due_at
+                due_at,
+                repeat_type=repeat_type
             )
 
             self.title_entry.delete(0, tk.END)
             self.description_entry.delete(0, tk.END)
+            self.repeat_type_combo.set("Без повторения")
 
             self.refresh_reminders()
 
@@ -332,6 +389,13 @@ class ReminderApp:
     def refresh_reminders(self):
         """Обновление списка напоминаний."""
 
+        repeat_labels = {
+            "none": "Нет",
+            "daily": "Ежедневно",
+            "weekly": "Еженедельно",
+            "monthly": "Ежемесячно"
+        }
+
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -345,6 +409,11 @@ class ReminderApp:
             )
 
         for reminder in reminders:
+            repeat_type = repeat_labels.get(
+                reminder.get("repeat_type", "none"),
+                "Нет"
+            )
+
             self.tree.insert(
                 "",
                 "end",
@@ -353,7 +422,8 @@ class ReminderApp:
                     reminder["id"],
                     reminder["title"],
                     reminder["due_at"],
-                    reminder["status"]
+                    reminder["status"],
+                    repeat_type
                 )
             )
 
@@ -372,6 +442,45 @@ class ReminderApp:
             return None
 
         return int(selected[0])
+
+    def create_quick_reminder(self):
+        """Создание копии выбранного напоминания через 30 минут."""
+
+        reminder_id = self._get_selected_reminder_id()
+
+        if reminder_id is None:
+            return
+
+        try:
+            new_id = self.database.create_quick_reminder(
+                reminder_id,
+                minutes=30
+            )
+
+            if new_id is None:
+                messagebox.showwarning(
+                    "Напоминание не найдено",
+                    "Исходное напоминание не найдено в базе данных."
+                )
+                return
+
+            self.refresh_reminders()
+
+            self.tree.selection_set(str(new_id))
+            self.tree.focus(str(new_id))
+            self.tree.see(str(new_id))
+
+            messagebox.showinfo(
+                "Готово",
+                f"Создано новое напоминание №{new_id}.\n"
+                "Время срабатывания — через 30 минут."
+            )
+
+        except (ValueError, TypeError) as error:
+            messagebox.showerror(
+                "Ошибка",
+                str(error)
+            )
 
     def mark_as_done(self):
         """Отметка напоминания как выполненного."""
